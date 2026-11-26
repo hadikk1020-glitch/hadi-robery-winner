@@ -1,0 +1,6 @@
+{
+  "name": "ROBERY WINNER",
+  "description": "ROBERY WINNER — THE ULTIMATE POLICE ESCAPE. A 3D cartoon stealth adventure game for PC, laptop, Android mobile, and web browsers.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
