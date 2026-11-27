@@ -1016,7 +1016,7 @@ export class RoberyWinnerEngine {
   private shakeIntensity = 0;
   private dustAccum = 0;
 
-  // Input State (PC Keyboard + Mobile Touch)
+  // Input State (PC Keyboard + Mobile Touch + Mouse Camera)
   private keys = new Set<string>();
   private touchMoveX = 0;
   private touchMoveZ = 0;
@@ -1024,6 +1024,22 @@ export class RoberyWinnerEngine {
   private touchDashHeld = false;
   private touchActionHeld = false;
   private manualHideToggle = false;
+
+  // Interactive Mouse & Scroll Wheel Camera State
+  private camYaw = 0;
+  private camYawTarget = 0;
+  private camPitch = 0.84; // Radians from horizontal (~48° isometric default)
+  private camPitchTarget = 0.84;
+  private camDistance = 24.5;
+  private camDistanceTarget = 24.5;
+  private mouseNormX = 0;
+  private mouseNormY = 0;
+  private mouseLookX = 0;
+  private mouseLookY = 0;
+  private isDraggingCamera = false;
+  private dragPointerId: number | null = null;
+  private lastPointerX = 0;
+  private lastPointerY = 0;
 
   // Shared particle geometry
   private sparkGeo = new THREE.OctahedronGeometry(0.11, 0);
@@ -1118,6 +1134,12 @@ export class RoberyWinnerEngine {
     window.addEventListener('resize', this.handleResize);
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
+    window.addEventListener('pointerdown', this.handlePointerDown);
+    window.addEventListener('pointermove', this.handlePointerMove);
+    window.addEventListener('pointerup', this.handlePointerUp);
+    window.addEventListener('pointercancel', this.handlePointerUp);
+    window.addEventListener('wheel', this.handleWheel, { passive: false });
+    this.renderer.domElement.addEventListener('contextmenu', this.handleContextMenu);
     this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLost);
     this.renderer.domElement.addEventListener('webglcontextrestored', this.handleContextRestored);
 
@@ -1737,6 +1759,8 @@ export class RoberyWinnerEngine {
     this.touchDashHeld = false;
     this.touchActionHeld = false;
     this.manualHideToggle = false;
+    this.isDraggingCamera = false;
+    this.dragPointerId = null;
   }
 
   private showBanner(msg: string, duration = 2.6): void {
@@ -2331,8 +2355,20 @@ export class RoberyWinnerEngine {
     this.nearTrickStation = null;
     this.nearInsider = null;
     this.shakeIntensity = 0;
+    this.camYaw = 0;
+    this.camYawTarget = 0;
+    this.camPitch = 0.84;
+    this.camPitchTarget = 0.84;
+    this.camDistance = 24.5;
+    this.camDistanceTarget = 24.5;
+    this.mouseLookX = 0;
+    this.mouseLookY = 0;
+    this.isDraggingCamera = false;
+    this.dragPointerId = null;
 
-    this.camera.position.set(this.playerX - 2, 18.5, this.playerZ + 16.5);
+    const initHoriz = Math.cos(this.camPitch) * this.camDistance;
+    const initHeight = Math.sin(this.camPitch) * this.camDistance;
+    this.camera.position.set(this.playerX, initHeight, this.playerZ + initHoriz);
     this.camera.lookAt(this.playerX, 0.8, this.playerZ);
   }
 
@@ -2532,11 +2568,13 @@ export class RoberyWinnerEngine {
 
   private updateShowcase(dt: number): void {
     const t = this.elapsedClock;
-    const camAngle = t * 0.22;
+    this.mouseLookX = THREE.MathUtils.damp(this.mouseLookX, this.mouseNormX, 4.5, dt);
+    this.mouseLookY = THREE.MathUtils.damp(this.mouseLookY, this.mouseNormY, 4.5, dt);
+    const camAngle = t * 0.22 + this.mouseLookX * 0.5;
     const radius = 19.5;
     this.camera.position.set(
       Math.cos(camAngle) * radius,
-      13.5 + Math.sin(t * 0.4) * 1.2,
+      13.5 + Math.sin(t * 0.4) * 1.2 - this.mouseLookY * 2.4,
       Math.sin(camAngle) * radius
     );
     this.camera.lookAt(0, 1.0, -2.5);
@@ -2744,19 +2782,25 @@ export class RoberyWinnerEngine {
       }
     }
 
-    // 1. Movement Input
-    let inputX = this.touchMoveX;
-    let inputZ = this.touchMoveZ;
-    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) inputZ -= 1;
-    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) inputZ += 1;
-    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) inputX -= 1;
-    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) inputX += 1;
+    // 1. Movement Input (Camera-Relative when player orbits with Mouse)
+    let rawX = this.touchMoveX;
+    let rawZ = this.touchMoveZ;
+    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) rawZ -= 1;
+    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) rawZ += 1;
+    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) rawX -= 1;
+    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) rawX += 1;
 
-    const inputLen = Math.hypot(inputX, inputZ);
-    if (inputLen > 1) {
-      inputX /= inputLen;
-      inputZ /= inputLen;
+    const rawLen = Math.hypot(rawX, rawZ);
+    if (rawLen > 1) {
+      rawX /= rawLen;
+      rawZ /= rawLen;
     }
+
+    const cosCam = Math.cos(this.camYaw);
+    const sinCam = Math.sin(this.camYaw);
+    const inputX = rawX * cosCam + rawZ * sinCam;
+    const inputZ = -rawX * sinCam + rawZ * cosCam;
+    const inputLen = Math.hypot(inputX, inputZ);
 
     const isSneaking =
       this.keys.has('ShiftLeft') ||
@@ -3577,19 +3621,47 @@ export class RoberyWinnerEngine {
       }
     }
 
-    // 10. Smooth Third-Person Chase Camera
-    const aspect = this.camera.aspect;
-    const mobileZoomOut = aspect < 0.9 ? 5.4 : 0;
-    const camHeight = 18.8 + mobileZoomOut;
-    const camBack = 16.0 + mobileZoomOut * 0.85;
+    // 10. Interactive Mouse + Scroll Wheel Smooth 3D Chase Camera
+    this.camYaw = THREE.MathUtils.damp(this.camYaw, this.camYawTarget, 9.5, dt);
+    this.camPitch = THREE.MathUtils.damp(this.camPitch, this.camPitchTarget, 9.5, dt);
+    this.camDistance = THREE.MathUtils.damp(this.camDistance, this.camDistanceTarget, 8.5, dt);
+    this.mouseLookX = THREE.MathUtils.damp(
+      this.mouseLookX,
+      this.isDraggingCamera ? 0 : this.mouseNormX,
+      5.5,
+      dt
+    );
+    this.mouseLookY = THREE.MathUtils.damp(
+      this.mouseLookY,
+      this.isDraggingCamera ? 0 : this.mouseNormY,
+      5.5,
+      dt
+    );
 
-    const lookAheadX = inputX * 1.9;
-    const lookAheadZ = inputZ * 1.9;
+    const aspect = this.camera.aspect;
+    const mobileZoomOut = aspect < 0.9 ? 6.5 : 0;
+    const effectiveDist = this.camDistance + mobileZoomOut;
+
+    // Combine drag orbit angle with live free-mouse look sweep
+    const effectiveYaw = this.camYaw - this.mouseLookX * 0.42;
+    const effectivePitch = THREE.MathUtils.clamp(
+      this.camPitch - this.mouseLookY * 0.16,
+      0.26,
+      1.32
+    );
+
+    const horizDist = Math.cos(effectivePitch) * effectiveDist;
+    const camHeight = Math.max(2.6, Math.sin(effectivePitch) * effectiveDist + 1.0);
+    const sinEff = Math.sin(effectiveYaw);
+    const cosEff = Math.cos(effectiveYaw);
+
+    const lookAheadX = inputX * 1.9 + (this.mouseLookX * cosEff - this.mouseLookY * sinEff) * 1.8;
+    const lookAheadZ = inputZ * 1.9 + (-this.mouseLookX * sinEff - this.mouseLookY * cosEff) * 1.8;
 
     _camDesired.set(
-      this.playerX + lookAheadX,
+      this.playerX + sinEff * horizDist + lookAheadX * 0.45,
       camHeight,
-      this.playerZ + camBack + lookAheadZ * 0.5
+      this.playerZ + cosEff * horizDist + lookAheadZ * 0.45
     );
 
     if (this.shakeIntensity > 0.005) {
@@ -3598,11 +3670,15 @@ export class RoberyWinnerEngine {
       this.shakeIntensity = THREE.MathUtils.damp(this.shakeIntensity, 0, 7, dt);
     }
 
-    this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, _camDesired.x, 6.5, dt);
-    this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, _camDesired.y, 6.5, dt);
-    this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, _camDesired.z, 6.5, dt);
+    this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, _camDesired.x, 8.0, dt);
+    this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, _camDesired.y, 8.0, dt);
+    this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, _camDesired.z, 8.0, dt);
 
-    _camLookTarget.set(this.playerX + lookAheadX * 0.45, 0.7, this.playerZ + lookAheadZ * 0.45);
+    _camLookTarget.set(
+      this.playerX + lookAheadX * 0.55,
+      0.85,
+      this.playerZ + lookAheadZ * 0.55
+    );
     this.camera.lookAt(_camLookTarget);
 
     this.keyLight.position.set(this.playerX + 14, 28, this.playerZ + 16);
@@ -3959,6 +4035,7 @@ export class RoberyWinnerEngine {
     }
     if (!e.repeat) {
       if (e.code === 'KeyB') this.bribeNearInsider();
+      else if (e.code === 'KeyR') this.resetCameraView();
       else if (e.code === 'KeyQ') this.triggerCoinToss();
       else if (e.code === 'Digit1') this.useTool('decoy');
       else if (e.code === 'Digit2') this.useTool('smoke');
@@ -3971,6 +4048,100 @@ export class RoberyWinnerEngine {
 
   private handleKeyUp = (e: KeyboardEvent): void => {
     this.keys.delete(e.code);
+  };
+
+  public resetCameraView(): void {
+    this.camYawTarget = 0;
+    this.camPitchTarget = 0.84;
+    this.camDistanceTarget = 24.5;
+    this.showBanner('Camera angle reset', 1.4);
+  }
+
+  private isInteractiveUiTarget(target: EventTarget | null): boolean {
+    if (!(target instanceof Element)) return false;
+    return Boolean(
+      target.closest('button, a, input, select, textarea, .safe-scroll, [role="dialog"]')
+    );
+  }
+
+  private handlePointerDown = (e: PointerEvent): void => {
+    if (this.destroyed || this.mode !== 'playing') return;
+    if (e.pointerType !== 'mouse') return;
+    if (this.isInteractiveUiTarget(e.target)) return;
+
+    // Middle-click resets camera view smoothly
+    if (e.button === 1) {
+      e.preventDefault();
+      this.resetCameraView();
+      return;
+    }
+
+    // Left or Right drag orbits camera 360° & tilts pitch
+    if (e.button === 0 || e.button === 2) {
+      this.isDraggingCamera = true;
+      this.dragPointerId = e.pointerId;
+      this.lastPointerX = e.clientX;
+      this.lastPointerY = e.clientY;
+    }
+  };
+
+  private handlePointerMove = (e: PointerEvent): void => {
+    if (this.destroyed || e.pointerType !== 'mouse') return;
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      const ny = ((e.clientY - rect.top) / rect.height) * 2 - 1;
+      this.mouseNormX = THREE.MathUtils.clamp(nx, -1, 1);
+      this.mouseNormY = THREE.MathUtils.clamp(ny, -1, 1);
+    }
+
+    if (this.isDraggingCamera && this.mode === 'playing') {
+      const dx = e.clientX - this.lastPointerX;
+      const dy = e.clientY - this.lastPointerY;
+      this.lastPointerX = e.clientX;
+      this.lastPointerY = e.clientY;
+
+      this.camYawTarget -= dx * 0.0075;
+      this.camPitchTarget = THREE.MathUtils.clamp(
+        this.camPitchTarget + dy * 0.0055,
+        0.3,
+        1.28
+      );
+    }
+  };
+
+  private handlePointerUp = (e: PointerEvent): void => {
+    if (this.dragPointerId !== null && e.pointerId !== this.dragPointerId) return;
+    this.isDraggingCamera = false;
+    this.dragPointerId = null;
+  };
+
+  private handleWheel = (e: WheelEvent): void => {
+    if (this.destroyed || this.mode !== 'playing') return;
+    if (this.isInteractiveUiTarget(e.target)) return;
+    e.preventDefault();
+
+    const delta = THREE.MathUtils.clamp(e.deltaY, -160, 160);
+    const nextDist = THREE.MathUtils.clamp(
+      this.camDistanceTarget + delta * 0.032,
+      9.5,
+      38.0
+    );
+    const distDiff = nextDist - this.camDistanceTarget;
+    this.camDistanceTarget = nextDist;
+
+    // Scrolling in shifts to a dynamic lower action view; scrolling out rises to tactical overview
+    this.camPitchTarget = THREE.MathUtils.clamp(
+      this.camPitchTarget + distDiff * 0.015,
+      0.32,
+      1.26
+    );
+  };
+
+  private handleContextMenu = (e: MouseEvent): void => {
+    if (this.mode === 'playing') {
+      e.preventDefault();
+    }
   };
 
   private handleContextLost = (e: Event): void => {
@@ -3989,6 +4160,12 @@ export class RoberyWinnerEngine {
     window.removeEventListener('resize', this.handleResize);
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
+    window.removeEventListener('pointerdown', this.handlePointerDown);
+    window.removeEventListener('pointermove', this.handlePointerMove);
+    window.removeEventListener('pointerup', this.handlePointerUp);
+    window.removeEventListener('pointercancel', this.handlePointerUp);
+    window.removeEventListener('wheel', this.handleWheel);
+    this.renderer.domElement.removeEventListener('contextmenu', this.handleContextMenu);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.handleContextRestored);
 

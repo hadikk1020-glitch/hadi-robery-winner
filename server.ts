@@ -134,8 +134,13 @@ interface GlobalGameSettings {
 const initialAdminPass =
   process.env.ADMIN_PASSCODE && process.env.ADMIN_PASSCODE.trim().length > 0
     ? process.env.ADMIN_PASSCODE.trim()
-    : '102010201020';
+    : 'HADI123';
 let adminPasscodeHash = hashPassword(initialAdminPass);
+
+// In-memory rate limiter for Admin Login attempts
+const adminLoginAttempts = new Map<string, { count: number; resetAt: number }>();
+const ADMIN_RATE_WINDOW_MS = 5 * 60 * 1000;
+const ADMIN_MAX_ATTEMPTS = 15;
 
 const gameSettings: GlobalGameSettings = {
   strictSequentialUnlock: true,
@@ -299,17 +304,31 @@ async function startServer() {
     });
   });
 
-  // 1. ADMIN LOGIN (Password Required — Verified server-side via scrypt)
+  // 1. ADMIN LOGIN (Password Required — Verified server-side via scrypt + rate limit)
   app.post('/api/auth/admin/login', (req, res) => {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+    const record = adminLoginAttempts.get(clientIp);
+    if (record && now < record.resetAt && record.count >= ADMIN_MAX_ATTEMPTS) {
+      res.status(429).json({ error: 'Too many login attempts. Please wait a few minutes.' });
+      return;
+    }
+
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     if (!password) {
       res.status(400).json({ error: 'Please enter the Admin password.' });
       return;
     }
     if (!verifyPassword(password, adminPasscodeHash)) {
+      const nextCount = record && now < record.resetAt ? record.count + 1 : 1;
+      adminLoginAttempts.set(clientIp, {
+        count: nextCount,
+        resetAt: record && now < record.resetAt ? record.resetAt : now + ADMIN_RATE_WINDOW_MS,
+      });
       res.status(401).json({ error: 'Incorrect Admin password.' });
       return;
     }
+    adminLoginAttempts.delete(clientIp);
     const token = signToken({ role: 'admin', sub: 'admin-root', username: 'admin' });
     res.json({
       token,
